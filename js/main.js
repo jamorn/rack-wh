@@ -74,8 +74,8 @@ function init() {
   const aisle1 = new ASRSAisleUnit({ ...RACK_CONFIG, ...AISLE_CONFIG });
   scene.add(aisle1.group);
 
-  // ---- วางพาเลท Polimaxx 1 ตัว (เดโม) บนชั้นบนสุดของ Rack ขวา ----
-  addDemoPallets(aisle1.group, { ...RACK_CONFIG, ...AISLE_CONFIG });
+  // ---- วางพาเลทตามโหมดที่เลือก (PALLET_RENDER_MODE) ----
+  renderPallets(aisle1.group, { ...RACK_CONFIG, ...AISLE_CONFIG }, PALLET_RENDER_MODE);
 
   // ---- Aisle 2 (Mirror ขนาน) ----
   const aisle2 = new ASRSAisleUnit({ ...RACK_CONFIG, ...AISLE_CONFIG });
@@ -102,62 +102,102 @@ function init() {
 }
 
 /**
- * วางพาเลท Polimaxx (เดโม) บนชั้นวาง
- * พิกัดอ้างอิงเหมือน RackBank: ชั้น lvl ที่ความสูง y = 0.35 + lvl*levelHeight
- * รางตัว L อยู่ที่ระดับ y = beamHeight/2 (0.07) เหนือระดับชั้น -> ผิวรองรับ ≈ y + 0.07 + thickness
- * ฝั่งขวา (RackBank mirrorX=1) เริ่มที่ x=0 (เสาหน้า) ลึกเข้า +rackDepth
+ * ---------------------------------------------------------------
+ * PALLET RENDER — เลือกโหมดการวางพาเลทได้
+ * ---------------------------------------------------------------
+ * mode:
+ *   'none'  -> ไม่วางพาเลทเลย (โครง rack เปล่า)
+ *   'demo'  -> วาง 1 ตัวบนชั้นบนสุด bay กลาง (เดิม)
+ *   'full'  -> วางเต็มทุกชั้น ทุกเบย์ ทุกช่อง (ทั้ง 2 rack ของ aisle)
+ *
+ * เปลี่ยนโหมดได้ผ่าน:
+ *   - ค่าคงที่ PALLET_RENDER_MODE ด้านล่าง
+ *   - renderPallets(aisleGroup, cfg, mode) เรียกตรงๆ
+ *   - ปุ่มใน HUD (ถ้าเพิ่ม)
  */
-function addDemoPallets(aisleGroup, cfg) {
-  const { bayWidth, rackDepth, bays, aisleWidth, palletsPerBay, levels, levelHeight } = cfg;
+export const PALLET_RENDER_MODE = 'full'; // 'none' | 'demo' | 'full'
 
-  const palletW = PALLET_SIZE_M.w; // 1.1 m
-  const palletD = PALLET_SIZE_M.d; // 1.1 m
-  const palletH = PALLET_SIZE_M.h; // 0.15 m
+/** พิกัดผิวรองรับ (Y) ของราง L บนชั้น lvl — ใช้ร่วมกันทุกโหมด */
+function railSupportY(lvl, levelHeight) {
+  const railTop = 0.07 + 0.025; // beamHeight/2 + thickness
+  const EPS = 0.003;            // ยกขึ้นกัน z-fighting
+  return 0.35 + lvl * levelHeight + railTop + EPS;
+}
 
-  // ผิวรองรับด้านบนของรางตัว L = beamHeight/2 (0.07) + ความหนาแผ่นราบ (0.025) = 0.095
-  const railTopY = 0.07 + 0.025;
-
-  // ยกพาเลทขึ้นเหนือผิวรางเล็กน้อย (EPS ~3mm) เพื่อไม่ให้ face ฐานพาเลทกับผิวราง
-  // อยู่ระนาบเดียวกัน -> กัน z-fighting ตอนกล้องหมุน
-  const EPS = 0.003;
-
-  // วางพาเลทบนชั้นบนสุด (lvl = levels-1) เหมือน RackBank: y = 0.35 + lvl*levelHeight
-  const topLevel = levels - 1;
-  const baseY = 0.35 + topLevel * levelHeight + railTopY + EPS;
-
-  // วางพาเลทบน Rack ขวา (RackBank mirrorX=1 เลื่อน x = +aisleWidth/2)
-  const rightRackOffsetX = aisleWidth / 2;
-
-  const pallet = new PolimaxxPallet({
-    width: palletW,
-    depth: palletD,
-    height: palletH,
-    color: 0x0ea5e9
-  });
-
-  // ความลึก: กลางชั้นวาง (x = rackDepth/2) + offset ของ Rack ขวา
-  const palletX = rightRackOffsetX + rackDepth / 2;
-
-  // ตำแหน่ง Z: ต้องอยู่ "ระหว่างราง L คู่" ของช่องพาเลทจริง (ไม่ใช่ Z=0 กลาง rack)
-  // คำนวณเหมือน RackBank.createBayLevel():
-  //   spanZ = bayWidth - 0.12, slotZ = spanZ / palletsPerBay
-  //   slotCenterZ ของ bay b, ช่อง p = startZ + b*bayWidth + spanZ/2 ... (p+0.5)*slotZ
-  // เลือก bay กลาง (bay ที่ใกล้ Z=0 ที่สุด) และช่องกลางของ bay นั้น
+/** คำนวณตำแหน่ง Z กึ่งกลางช่องพาเลท ทั้งหมดของ bay (สำหรับวางแบบเต็ม) */
+function slotCentersZ(bays, bayWidth, palletsPerBay) {
   const totalLength = bays * bayWidth;
   const startZ = -totalLength / 2;
   const spanZ = bayWidth - 0.12;
   const slotZ = spanZ / palletsPerBay;
+  const centers = [];
+  for (let b = 0; b < bays; b++) {
+    const bayCenterZ = startZ + b * bayWidth + bayWidth / 2;
+    for (let p = 0; p < palletsPerBay; p++) {
+      centers.push(bayCenterZ - spanZ / 2 + (p + 0.5) * slotZ);
+    }
+  }
+  return centers;
+}
 
-  // bay กลางสุด (ให้พาเลทอยู่ใกล้กลางจอ) + ช่องแรกของ bay นั้น
-  const midBay = Math.floor(bays / 2);
-  const bayCenterZ = startZ + midBay * bayWidth + bayWidth / 2;
-  // ช่องพาเลทแรกของ bay กลาง (ตรงกับ slotCenterZ ที่รางถูกวาง)
-  const palletZ = bayCenterZ - spanZ / 2 + slotZ / 2;
-
-  pallet.position.set(palletX, baseY, palletZ);
+/**
+ * สร้างพาเลท 1 ตัวที่ตำแหน่งที่กำหนด
+ * @returns {PolimaxxPallet}
+ */
+function createPalletAt(x, y, z, color = 0x0ea5e9) {
+  const pallet = new PolimaxxPallet({
+    width: PALLET_SIZE_M.w,
+    depth: PALLET_SIZE_M.d,
+    height: PALLET_SIZE_M.h,
+    color
+  });
+  pallet.position.set(x, y, z);
   pallet.castShadow = true;
+  return pallet;
+}
 
-  aisleGroup.add(pallet);
+/**
+ * วางพาเลทตามโหมดที่เลือก
+ * @param {THREE.Group} aisleGroup - group ของ aisle (โหนดแม่)
+ * @param {object} cfg - RACK_CONFIG + AISLE_CONFIG
+ * @param {'none'|'demo'|'full'} mode
+ * @returns {THREE.Group|null} group ที่บรรจุพาเลท (เพื่อลบ/ซ่อนภายหลังได้)
+ */
+export function renderPallets(aisleGroup, cfg, mode = PALLET_RENDER_MODE) {
+  if (mode === 'none') return null;
+
+  const { bayWidth, rackDepth, bays, aisleWidth, palletsPerBay, levels, levelHeight } = cfg;
+
+  const group = new THREE.Group();
+  group.name = 'pallets';
+
+  // ความลึก (X): กลางชั้นวาง + offset Rack ขวา (mirrorX=1)
+  const rightRackOffsetX = aisleWidth / 2;
+  // Rack ขวา: +aisleWidth/2 , Rack ซ้าย (mirrorX=-1): -aisleWidth/2 - rackDepth
+  // (ตำแหน่งกลางความลึกของแต่ละ rack)
+  const rightPalletX = rightRackOffsetX + rackDepth / 2;
+  const leftPalletX = -rightRackOffsetX - rackDepth / 2;
+
+  const allZ = slotCentersZ(bays, bayWidth, palletsPerBay);
+
+  if (mode === 'demo') {
+    // 1 ตัวบนชั้นบนสุด ช่องกลางสุด (rack ขวา)
+    const topY = railSupportY(levels - 1, levelHeight);
+    const midZ = allZ[Math.floor(allZ.length / 2)];
+    group.add(createPalletAt(rightPalletX, topY, midZ));
+  } else if (mode === 'full') {
+    // เต็มทุกชั้น x ทุกเบย์ x ทุกช่อง (ทั้ง Rack ซ้าย + ขวา)
+    for (let lvl = 0; lvl < levels; lvl++) {
+      const y = railSupportY(lvl, levelHeight);
+      for (const z of allZ) {
+        group.add(createPalletAt(rightPalletX, y, z));
+        group.add(createPalletAt(leftPalletX, y, z));
+      }
+    }
+  }
+
+  aisleGroup.add(group);
+  return group;
 }
 
 /**
