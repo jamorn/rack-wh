@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RGV Precision Safety with Cargo</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@300;400;600&display=swap');
+        
+        body { 
+            background-color: #0f172a; 
+            color: #f8fafc; 
+            font-family: 'Chakra Petch', sans-serif;
+            overflow: hidden;
+        }
+
+        .glass-panel {
+            background: rgba(30, 41, 59, 0.7);
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        canvas { 
+            background: #0f172a; 
+            border-radius: 16px;
+            box-shadow: inset 0 0 100px rgba(0,0,0,1);
+        }
+
+        .status-card {
+            transition: all 0.3s ease;
+        }
+
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 10px; }
+        
+        .emergency-btn {
+            background: linear-gradient(135deg, #ef4444 0%, #7f1d1d 100%);
+            box-shadow: 0 0 15px rgba(239, 68, 68, 0.4);
+        }
+    </style>
+</head>
+<body class="p-6">
+
+    <div class="max-w-[1600px] mx-auto">
+        <!-- Header -->
+        <header class="flex justify-between items-center mb-6">
+            <div>
+                <h1 class="text-4xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-cyan-400 to-blue-500 tracking-tight">
+                    RGV CARGO MONITORING
+                </h1>
+                <p class="text-slate-400 font-light tracking-wide">ระบบขนส่งสินค้าอัตโนมัติพร้อมเซนเซอร์ป้องกันการชน (Square Cargo Edition)</p>
+            </div>
+            <div class="flex gap-4">
+                <button id="spawnObstacle" class="emergency-btn text-white px-6 py-4 rounded-2xl font-bold text-sm uppercase tracking-widest hover:scale-105 transition-transform">
+                    จำลองคนเดินตัดหน้า (Obstacle)
+                </button>
+                <div class="glass-panel px-6 py-4 rounded-2xl text-center min-w-[140px] border-b-4 border-green-500">
+                    <p class="text-[10px] text-slate-500 uppercase tracking-widest mb-1">Total Delivered</p>
+                    <p id="totalDelivered" class="text-3xl font-bold text-green-400">0</p>
+                </div>
+            </div>
+        </header>
+
+        <div class="grid grid-cols-12 gap-6">
+            <!-- Simulation Canvas -->
+            <div class="col-span-12 lg:col-span-9 relative">
+                <canvas id="simCanvas" width="1100" height="620" class="w-full h-auto"></canvas>
+            </div>
+
+            <!-- Side Panel -->
+            <div class="col-span-12 lg:col-span-3 flex flex-col gap-6">
+                <div class="glass-panel p-5 rounded-3xl flex-grow flex flex-col min-h-[500px]">
+                    <h2 class="text-lg font-semibold mb-6 flex items-center gap-3">
+                        <span class="w-2 h-2 bg-blue-500 rounded-full animate-pulse"></span>
+                        RGV Fleet Status
+                    </h2>
+                    
+                    <div id="repairGrid" class="grid grid-cols-2 gap-3 overflow-y-auto pr-2 mb-6 h-[380px]">
+                        <!-- RGV Nodes will be injected here -->
+                    </div>
+
+                    <div class="mt-auto">
+                        <h3 class="text-[10px] font-bold text-slate-500 uppercase mb-3 tracking-[0.2em]">Safety & Operation Logs</h3>
+                        <div id="log" class="bg-black/40 rounded-xl p-4 text-[11px] font-mono h-32 overflow-y-auto border border-white/5">
+                            <div class="text-cyan-500">> System initialized...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('simCanvas');
+const ctx = canvas.getContext('2d');
+const logElement = document.getElementById('log');
+const counterElement = document.getElementById('totalDelivered');
+
+// Configuration
+const TRACK = {
+    centerX: canvas.width / 2,
+    centerY: canvas.height / 2,
+    L: 450,
+    R: 180,
+    maxSpeed: 0.0012,
+    proximityLimit: 0.045 // Safety distance
+};
+
+const straightDist = TRACK.L;
+const curveDist = Math.PI * TRACK.R;
+const totalDist = (straightDist * 2) + (curveDist * 2);
+
+let obstacles = [];
+let totalDeliveredCount = 0;
+
+function addLog(msg, type = 'default') {
+    const time = new Date().toLocaleTimeString();
+    const color = type === 'alert' ? 'text-red-400' : (type === 'success' ? 'text-green-400' : 'text-slate-400');
+    const div = document.createElement('div');
+    div.className = `mb-1 ${color}`;
+    div.innerHTML = `<span class="text-slate-600">[${time}]</span> ${msg}`;
+    logElement.prepend(div);
+}
+
+class RGV {
+    constructor(id, progress) {
+        this.id = id;
+        this.progress = progress;
+        this.currentSpeed = TRACK.maxSpeed;
+        this.status = 'DRIVING';
+        this.pallets = 0;
+        this.capacity = 2;
+        this.repairing = false;
+        this.exitOffset = 0;
+        this.x = 0;
+        this.y = 0;
+        this.angle = 0;
+        this.w = 40;
+        this.h = 64;
+    }
+
+    calculateState(prog = this.progress) {
+        const d = (prog % 1) * totalDist;
+        const { centerX, centerY, L, R } = TRACK;
+        let x, y, angle;
+
+        if (d < straightDist) {
+            x = (centerX + L/2) - d;
+            y = centerY - R;
+            angle = Math.PI;
+        } else if (d < straightDist + curveDist) {
+            const t = (d - straightDist) / curveDist;
+            const theta = -Math.PI/2 - (t * Math.PI);
+            x = (centerX - L/2) + R * Math.cos(theta);
+            y = centerY + R * Math.sin(theta);
+            angle = theta - Math.PI/2;
+        } else if (d < straightDist * 2 + curveDist) {
+            const dLocal = d - (straightDist + curveDist);
+            x = (centerX - L/2) + dLocal;
+            y = centerY + R;
+            angle = 0;
+        } else {
+            const t = (d - (straightDist * 2 + curveDist)) / curveDist;
+            const theta = Math.PI/2 - (t * Math.PI);
+            x = (centerX + L/2) + R * Math.cos(theta);
+            y = centerY + R * Math.sin(theta);
+            angle = theta - Math.PI/2;
+        }
+        return { x, y, angle };
+    }
+
+    checkProximity(fleet) {
+        if (this.repairing) return false;
+        const myProgress = this.progress % 1;
+
+        // Check other RGVs
+        for (let other of fleet) {
+            if (other.id === this.id || other.repairing) continue;
+            let diff = (other.progress % 1) - myProgress;
+            if (diff < 0) diff += 1;
+            if (diff > 0 && diff < TRACK.proximityLimit) return true;
+        }
+
+        // Check Static Obstacles
+        for (let obsProg of obstacles) {
+            let diff = obsProg - myProgress;
+            if (diff < 0) diff += 1;
+            if (diff > 0 && diff < TRACK.proximityLimit) return true;
+        }
+
+        return false;
+    }
+
+    update(fleet) {
+        if (this.repairing) {
+            if (this.exitOffset < 80) this.exitOffset += 2;
+            return;
+        }
+        if (this.exitOffset > 0) {
+            this.exitOffset -= 2;
+            return;
+        }
+
+        const isBlocked = this.checkProximity(fleet);
+
+        if (isBlocked) {
+            this.currentSpeed *= 0.85; // Braking
+            if (this.currentSpeed < 0.00001) {
+                this.currentSpeed = 0;
+                this.status = 'OBSTRUCTED';
+            }
+        } else {
+            // Speed up or Maintain Station Logic
+            if (this.status === 'LOADING' || this.status === 'UNLOADING') {
+                this.currentSpeed = 0;
+            } else {
+                this.currentSpeed = Math.min(TRACK.maxSpeed, this.currentSpeed + 0.00005);
+                this.status = 'DRIVING';
+                this.progress += this.currentSpeed;
+            }
+        }
+
+        const state = this.calculateState();
+        this.x = state.x;
+        this.y = state.y;
+        this.angle = state.angle;
+
+        // Station Logic
+        if (this.status === 'DRIVING' && !isBlocked) {
+            // Top Center: Loading
+            if (this.pallets < this.capacity && Math.abs(this.x - TRACK.centerX) < 5 && this.y < TRACK.centerY) {
+                this.status = 'LOADING';
+                setTimeout(() => {
+                    this.pallets = this.capacity;
+                    this.status = 'DRIVING';
+                    addLog(`RGV-${this.id}: โหลดสินค้าสี่เหลี่ยมจัตุรัสเรียบร้อย`);
+                }, 1500);
+            }
+            // Bottom Center: Unloading
+            if (this.pallets > 0 && Math.abs(this.x - TRACK.centerX) < 5 && this.y > TRACK.centerY) {
+                this.status = 'UNLOADING';
+                setTimeout(() => {
+                    totalDeliveredCount += this.pallets;
+                    counterElement.innerText = totalDeliveredCount;
+                    this.pallets = 0;
+                    this.status = 'DRIVING';
+                    addLog(`RGV-${this.id}: ส่งสินค้าสำเร็จ`, 'success');
+                }, 1500);
+            }
+        }
+    }
+
+    draw() {
+        ctx.save();
+        const ox = Math.cos(this.angle + Math.PI/2) * this.exitOffset;
+        const oy = Math.sin(this.angle + Math.PI/2) * this.exitOffset;
+        ctx.translate(this.x + ox, this.y + oy);
+        ctx.rotate(this.angle);
+
+        // Proximity Beam
+        if (!this.repairing) {
+            ctx.beginPath();
+            const beamGrad = ctx.createLinearGradient(this.h/2, 0, this.h/2 + 45, 0);
+            beamGrad.addColorStop(0, this.status === 'OBSTRUCTED' ? 'rgba(239, 68, 68, 0.5)' : 'rgba(34, 211, 238, 0.1)');
+            beamGrad.addColorStop(1, 'transparent');
+            ctx.fillStyle = beamGrad;
+            ctx.fillRect(this.h/2, -this.w/2, 45, this.w);
+        }
+
+        // Chassis
+        ctx.fillStyle = this.repairing ? '#7f1d1d' : (this.status === 'OBSTRUCTED' ? '#451a03' : '#1e293b');
+        ctx.beginPath();
+        ctx.roundRect(-this.h/2, -this.w/2, this.h, this.w, 4);
+        ctx.fill();
+        ctx.strokeStyle = this.status === 'OBSTRUCTED' ? '#f59e0b' : (this.repairing ? '#ef4444' : '#0ea5e9');
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Mechanical Details (Wheels)
+        ctx.fillStyle = '#000';
+        const wheelW = 12, wheelH = 4;
+        ctx.fillRect(-this.h/2 + 8, -this.w/2 - 2, wheelW, wheelH);
+        ctx.fillRect(-this.h/2 + 8, this.w/2 - 2, wheelW, wheelH);
+        ctx.fillRect(this.h/2 - 20, -this.w/2 - 2, wheelW, wheelH);
+        ctx.fillRect(this.h/2 - 20, this.w/2 - 2, wheelW, wheelH);
+
+        // Square Cargo (สินค้าทรงสี่เหลี่ยมจัตุรัส)
+        if (this.pallets > 0) {
+            const cargoSize = 24;
+            ctx.fillStyle = '#d97706'; // Pallet brown/orange
+            ctx.strokeStyle = '#92400e';
+            ctx.lineWidth = 1;
+
+            // Pallet 1
+            ctx.fillRect(-cargoSize + 2, -cargoSize/2, cargoSize, cargoSize);
+            ctx.strokeRect(-cargoSize + 2, -cargoSize/2, cargoSize, cargoSize);
+            
+            // Pallet 2 (Stacked if full)
+            if (this.pallets > 1) {
+                ctx.fillRect(4, -cargoSize/2, cargoSize, cargoSize);
+                ctx.strokeRect(4, -cargoSize/2, cargoSize, cargoSize);
+            }
+
+            // Cross pattern for square box look
+            ctx.beginPath();
+            ctx.strokeStyle = 'rgba(0,0,0,0.1)';
+            if (this.pallets > 0) {
+                ctx.moveTo(-cargoSize + 2, -cargoSize/2); ctx.lineTo(2, cargoSize/2);
+                ctx.moveTo(-cargoSize + 2, cargoSize/2); ctx.lineTo(2, -cargoSize/2);
+            }
+            if (this.pallets > 1) {
+                ctx.moveTo(4, -cargoSize/2); ctx.lineTo(4+cargoSize, cargoSize/2);
+                ctx.moveTo(4, cargoSize/2); ctx.lineTo(4+cargoSize, -cargoSize/2);
+            }
+            ctx.stroke();
+        }
+
+        // ID & Status Lights
+        ctx.rotate(-this.angle);
+        ctx.fillStyle = "white";
+        ctx.font = "bold 11px Chakra Petch";
+        ctx.textAlign = "center";
+        ctx.fillText(this.id, 0, 4);
+        
+        // Status LED
+        ctx.beginPath();
+        ctx.fillStyle = this.status === 'OBSTRUCTED' ? '#f59e0b' : (this.repairing ? '#ef4444' : '#10b981');
+        ctx.arc(0, -this.w/2 + 5, 3, 0, Math.PI*2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+}
+
+function drawEnvironment() {
+    const { centerX, centerY, L, R } = TRACK;
+    
+    // Draw Rails & Engineering Sleepers
+    const sleeperCount = 120;
+    ctx.fillStyle = '#1e293b';
+    for (let i = 0; i < sleeperCount; i++) {
+        const temp = new RGV(0, 0);
+        const state = temp.calculateState(i / sleeperCount);
+        ctx.save();
+        ctx.translate(state.x, state.y);
+        ctx.rotate(state.angle);
+        ctx.fillRect(-2, -28, 4, 56); 
+        ctx.restore();
+    }
+
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3;
+    const drawRailLine = (offset) => {
+        const r = R + offset;
+        ctx.beginPath();
+        ctx.moveTo(centerX + L/2, centerY - r); ctx.lineTo(centerX - L/2, centerY - r);
+        ctx.arc(centerX - L/2, centerY, r, -Math.PI/2, Math.PI/2, true);
+        ctx.lineTo(centerX + L/2, centerY + r);
+        ctx.arc(centerX + L/2, centerY, r, Math.PI/2, -Math.PI/2, true);
+        ctx.closePath(); ctx.stroke();
+    };
+    drawRailLine(18); drawRailLine(-18);
+
+    // Stations
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.05)';
+    ctx.fillRect(centerX - 100, centerY - R - 40, 200, 80); // Load
+    ctx.fillStyle = 'rgba(249, 115, 22, 0.05)';
+    ctx.fillRect(centerX - 100, centerY + R - 40, 200, 80); // Unload
+
+    // Obstacles
+    obstacles.forEach(obsProg => {
+        const temp = new RGV(0, 0);
+        const pos = temp.calculateState(obsProg);
+        ctx.beginPath();
+        const rad = 14 + Math.sin(Date.now()/150)*4;
+        const grad = ctx.createRadialGradient(pos.x, pos.y, 0, pos.x, pos.y, rad);
+        grad.addColorStop(0, 'rgba(239, 68, 68, 0.7)');
+        grad.addColorStop(1, 'transparent');
+        ctx.fillStyle = grad;
+        ctx.arc(pos.x, pos.y, rad, 0, Math.PI*2);
+        ctx.fill();
+        ctx.fillStyle = "white";
+        ctx.font = "14px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("⚠️", pos.x, pos.y + 5);
+    });
+}
+
+// Fleet Control
+const fleet = [];
+const repairGrid = document.getElementById('repairGrid');
+
+for (let i = 0; i < 10; i++) {
+    const rgv = new RGV(i + 1, i * 0.1);
+    fleet.push(rgv);
+
+    const card = document.createElement('div');
+    card.className = "status-card glass-panel p-4 rounded-2xl border border-white/5";
+    card.innerHTML = `
+        <div class="flex justify-between items-center mb-1">
+            <span class="text-[9px] text-slate-500 font-bold uppercase">RGV-${rgv.id}</span>
+            <div id="led-${rgv.id}" class="w-2 h-2 rounded-full bg-green-500"></div>
+        </div>
+        <div id="status-${rgv.id}" class="text-[10px] text-green-400 font-bold uppercase">Ready</div>
+        <button id="maint-${rgv.id}" class="mt-3 w-full bg-slate-800 hover:bg-slate-700 text-[9px] py-1.5 rounded-lg font-bold transition-colors">MAINTENANCE</button>
+    `;
+    card.querySelector('button').onclick = () => {
+        rgv.repairing = !rgv.repairing;
+        const led = document.getElementById(`led-${rgv.id}`);
+        const txt = document.getElementById(`status-${rgv.id}`);
+        if (rgv.repairing) {
+            led.className = "w-2 h-2 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]";
+            txt.innerText = "Offline";
+            txt.className = "text-[10px] text-red-500 font-bold uppercase";
+            addLog(`RGV-${rgv.id}: เข้าสู่โหมดซ่อมบำรุง`, 'alert');
+        } else {
+            led.className = "w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_#10b981]";
+            txt.innerText = "Ready";
+            txt.className = "text-[10px] text-green-400 font-bold uppercase";
+            addLog(`RGV-${rgv.id}: กลับเข้าสู่การทำงาน`);
+        }
+    };
+    repairGrid.appendChild(card);
+}
+
+document.getElementById('spawnObstacle').onclick = () => {
+    const pos = Math.random();
+    obstacles.push(pos);
+    addLog(`พบสิ่งกีดขวาง! ระบบความปลอดภัยทำงาน`, 'alert');
+    setTimeout(() => { 
+        obstacles.shift(); 
+        addLog(`ทางสะดวก RGV เริ่มเดินเครื่องอีกครั้ง`, 'success');
+    }, 6000);
+};
+
+function loop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawEnvironment();
+    fleet.forEach(r => {
+        r.update(fleet);
+        r.draw();
+    });
+    requestAnimationFrame(loop);
+}
+
+loop();
+</script>
+</body>
+</html>
